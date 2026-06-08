@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Chasing the Colour</title>
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      cursor: none;
+      font-family: "Garamond", "Georgia", serif;
+      background: #c8bfb4;
+    }
+
+    #scene {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    .layer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      pointer-events: none;
+    }
+
+    #bg          { z-index: 1; }
+    #tree-shadow { z-index: 2; }
+    #tree-white  { z-index: 3; }
+
+    #mask {
+      position: absolute;
+      width: 200px;
+      height: 120px;
+      overflow: hidden;
+      z-index: 5;
+      pointer-events: none;
+      background: rgba(212, 200, 130, 0.75);
+      border: 1.5px solid #6a8c65;
+      transform: translate(-50%, -50%);
+      left: -9999px;
+      top: -9999px;
+    }
+
+    #tree-green-inner {
+      position: absolute;
+      width: 100vw;
+      height: 100vh;
+      object-fit: cover;
+      pointer-events: none;
+    }
+
+    /*
+    ── SUN inside mask ──
+    The sun has a CSS transition so it always moves smoothly.
+    Its position inside the mask is updated every frame via rAF,
+    converting global sunX/sunY to mask-local coordinates.
+
+    Because sunX/sunY themselves change smoothly (they are set
+    with a transition via JS animating them toward a target),
+    the sun slides visibly across the mask window — the user
+    sees it move toward the edge and can follow its direction.
+
+    Key: sunX/sunY are lerp-animated toward targetX/targetY
+    every rAF frame. This is just:
+      sunX += (targetX - sunX) * 0.06
+      sunY += (targetY - sunY) * 0.06
+    No CSS transition needed on the sun element itself — the
+    smooth movement comes from the lerp update each frame.
+    The sun never "disappears" — it just moves continuously.
+    */
+    #sun {
+      position: absolute;
+      width: 50px;
+      height: 50px;
+      pointer-events: none;
+      transform: translate(-50%, -50%);
+      z-index: 1;
+    }
+
+    #cursor {
+      position: fixed;
+      width: 5px;
+      height: 5px;
+      background: rgba(80, 70, 58, 0.4);
+      border-radius: 50%;
+      z-index: 100;
+      pointer-events: none;
+      transform: translate(-50%, -50%);
+    }
+
+    #title {
+      position: absolute;
+      top: 24px; left: 34px;
+      z-index: 10;
+      color: rgba(62, 55, 44, 0.48);
+      font-size: 11px;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      pointer-events: none;
+    }
+
+    #timer {
+      position: absolute;
+      top: 24px; right: 34px;
+      z-index: 10;
+      color: rgba(62, 55, 44, 0.35);
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      pointer-events: none;
+      transition: opacity 1s;
+    }
+
+    #hint {
+      position: absolute;
+      bottom: 28px; right: 34px;
+      z-index: 10;
+      color: rgba(62, 55, 44, 0.38);
+      font-size: 11px;
+      font-style: italic;
+      letter-spacing: 0.07em;
+      line-height: 1.9;
+      text-align: right;
+      pointer-events: none;
+      transition: opacity 1s;
+    }
+
+    #ending {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 1.5s ease;
+    }
+    #ending.visible { opacity: 1; pointer-events: auto; }
+
+    #tree-green-end {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      pointer-events: none;
+    }
+
+    #ending-text {
+      position: absolute;
+      bottom: 36px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: rgba(62, 55, 44, 0.45);
+      font-size: 12px;
+      font-style: italic;
+      letter-spacing: 0.13em;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+
+<div id="scene">
+  <img id="bg"          class="layer" src="background.png"  alt=""/>
+  <img id="tree-shadow" class="layer" src="tree-shadow.png" alt=""/>
+  <img id="tree-white"  class="layer" src="tree-white.png"  alt=""/>
+
+  <div id="mask">
+    <img id="tree-green-inner" src="tree-green.png" alt=""/>
+    <img id="sun" src="sun.png" alt=""/>
+  </div>
+
+  <div id="cursor"></div>
+  <div id="title">Chasing the Colour</div>
+  <div id="timer">30s</div>
+  <div id="hint">move toward the sun<br/>watch what it carries</div>
+
+  <div id="ending">
+    <!-- HOOK: insert ending GIF here -->
+    <img id="tree-green-end" src="tree-green.png" alt=""/>
+    <div id="ending-text">it stayed. &nbsp; spring arrived.</div>
+  </div>
+</div>
+
+<script>
+  /*
+  ============================================================
+  LOGIC — v10
+
+  THE SUN NEVER DISAPPEARS — IT ALWAYS MOVES SMOOTHLY.
+
+  sunX/sunY  = current rendered position (what user sees)
+  targetX/targetY = where the sun is heading
+
+  Every rAF frame:
+    sunX += (targetX - sunX) * 0.06   ← lerp, simple arithmetic
+    sunY += (targetY - sunY) * 0.06
+
+  When caught, targetX/targetY jump to a new random spot.
+  sunX/sunY smoothly follow — so the sun visibly slides
+  toward the new position. Inside the mask window, the user
+  sees the sun moving in a direction before it exits the
+  visible area. Outside the mask it is invisible but still
+  moving. When the user chases it, the sun appears at the
+  edge of the mask coming from the direction it fled to.
+
+  Lerp factor 0.06 = moderately fast, feels like a spring.
+  No CSS transitions, no timeouts for movement — just the
+  single lerp line per frame.
+  ============================================================
+  */
+
+  const mask           = document.getElementById('mask');
+  const treeGreenInner = document.getElementById('tree-green-inner');
+  const sun            = document.getElementById('sun');
+  const cursorEl       = document.getElementById('cursor');
+  const hint           = document.getElementById('hint');
+  const timerEl        = document.getElementById('timer');
+  const ending         = document.getElementById('ending');
+
+  const MASK_W = 200;
+  const MASK_H = 120;
+
+  const SUN_X_MIN = 0.375;
+  const SUN_X_MAX = 0.625;
+  const SUN_Y_MIN = 0.20;
+  const SUN_Y_MAX = 0.70;
+
+  let mouseX = window.innerWidth  * 0.5;
+  let mouseY = window.innerHeight * 0.5;
+
+  // Sun current rendered position
+  let sunX = window.innerWidth  * 0.50;
+  let sunY = window.innerHeight * 0.38;
+
+  // Sun target position — lerp moves sunX/sunY toward this
+  let targetX = sunX;
+  let targetY = sunY;
+
+  let gameOver    = false;
+  let sunCaught   = false;
+  let caughtTimer = null;
+
+  // ── TIMER ──
+  let timeLeft = 30;
+  timerEl.textContent = timeLeft + 's';
+  const countdown = setInterval(() => {
+    timeLeft--;
+    timerEl.textContent = timeLeft + 's';
+    if (timeLeft <= 0) { clearInterval(countdown); endGame(); }
+  }, 1000);
+
+  // ── SOUND HOOK ──
+  function playSunEscape() {
+    // const sfx = new Audio('escape.mp3');
+    // sfx.currentTime = 0; sfx.play();
+  }
+
+  // ── SET NEW TARGET — sun will smoothly move there ──
+  function moveSun() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    targetX = w * SUN_X_MIN + Math.random() * w * (SUN_X_MAX - SUN_X_MIN);
+    targetY = h * SUN_Y_MIN + Math.random() * h * (SUN_Y_MAX - SUN_Y_MIN);
+    playSunEscape();
+    sunCaught = false;
+    if (caughtTimer) { clearTimeout(caughtTimer); caughtTimer = null; }
+  }
+
+  // ── MOUSEMOVE ──
+  document.addEventListener('mousemove', (e) => {
+    if (gameOver) return;
+    mouseX = e.clientX;
+    mouseY = e.clientY;
+
+    cursorEl.style.left = mouseX + 'px';
+    cursorEl.style.top  = mouseY + 'px';
+
+    // Check if sun's CURRENT position is inside the mask
+    const inMask = (
+      Math.abs(sunX - mouseX) < MASK_W / 2 &&
+      Math.abs(sunY - mouseY) < MASK_H / 2
+    );
+
+    if (inMask && !sunCaught) {
+      sunCaught = true;
+      caughtTimer = setTimeout(() => {
+        if (!gameOver) moveSun();
+      }, 300);
+    }
+
+    if (!inMask && sunCaught) {
+      sunCaught = false;
+      if (caughtTimer) { clearTimeout(caughtTimer); caughtTimer = null; }
+    }
+  });
+
+  // ── RAF LOOP ──
+  function frame() {
+    if (!gameOver) {
+      // Lerp sun toward target — smooth continuous movement
+      sunX += (targetX - sunX) * 0.06;
+      sunY += (targetY - sunY) * 0.06;
+
+      const maskLeft = mouseX - MASK_W / 2;
+      const maskTop  = mouseY - MASK_H / 2;
+
+      mask.style.left = mouseX + 'px';
+      mask.style.top  = mouseY + 'px';
+
+      treeGreenInner.style.left = (-maskLeft) + 'px';
+      treeGreenInner.style.top  = (-maskTop)  + 'px';
+
+      // Convert sun global pos to mask-local coords
+      sun.style.left = (sunX - maskLeft) + 'px';
+      sun.style.top  = (sunY - maskTop)  + 'px';
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // ── END GAME ──
+  function endGame() {
+    gameOver = true;
+    mask.style.display     = 'none';
+    hint.style.opacity     = '0';
+    timerEl.style.opacity  = '0';
+    cursorEl.style.display = 'none';
+    ending.classList.add('visible');
+  }
+</script>
+</body>
+</html>
